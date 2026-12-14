@@ -10,6 +10,7 @@
 # Fix: delete .sfw files that are web pages (and the old block folder of that name), copy the genuine
 # firmware file, then check the MCU format in the app's log. On A8 the user runs System -> Update Firmware
 # in the RadioMaster app.
+# Model files (*.rcm) in models\ next to this script are copied to Download, for the app's model Import.
 #
 # Requirements on each radio: Developer options -> USB debugging ON, connected to this PC with a data cable
 # (top USB-C port), and "Allow USB debugging" accepted on the radio.
@@ -155,6 +156,34 @@ function Copy-RadioFirmwareFile([string]$serial) {
     return $false
 }
 
+# Copies the model files (*.rcm in models\ next to this script) to the radio's Download folder, where the
+# RadioMaster app's model management page imports them (Import). The app's own models are private to it.
+function Copy-RadioModels([string]$serial) {
+    $models = @(Get-ChildItem -Path (Join-Path $PSScriptRoot 'models') -Filter '*.rcm' -File -ErrorAction SilentlyContinue)
+    if ($models.Count -eq 0) {
+        return $true
+    }
+    Write-Host 'Copying RadioMaster model files to Download...'
+    $ok = $true
+    foreach ($model in $models) {
+        $target = "$Download/$($model.Name)"
+        $expected = (Get-FileHash $model.FullName -Algorithm SHA256).Hash.ToLower()
+        $hash = ((Invoke-AdbShell $serial "sha256sum '$target' 2>/dev/null") -split '\s+')[0]
+        if ($hash -ne $expected) {
+            & $Adb -s $serial push $model.FullName $target 2>&1 | Out-Null
+            $hash = ((Invoke-AdbShell $serial "sha256sum '$target' 2>/dev/null") -split '\s+')[0]
+        }
+        if ($hash -eq $expected) {
+            Write-Host "  $($model.Name) in Download" -ForegroundColor Green
+        } else {
+            Write-Host "  Could not copy $($model.Name)" -ForegroundColor Red
+            $ok = $false
+        }
+    }
+    Write-Host '  On the radio: RadioMaster app -> model management -> Import, pick the model and select it.' -ForegroundColor Yellow
+    return $ok
+}
+
 # Starts the RadioMaster app and reads, from its log, the mix format the radio MCU returns:
 # 'a9' = current firmware, 'a8' = old firmware (mix changes don't stick), $null = not found
 function Get-RadioMixFormat([string]$serial) {
@@ -243,7 +272,8 @@ while ($true) {
         $installed = $SkipInstall -or (Install-Qgc $serial)
         $fileOk = Copy-RadioFirmwareFile $serial
         $firmwareOk = $fileOk -and (Confirm-RadioFirmware $serial)
-        if ($installed -and $firmwareOk) {
+        $modelsOk = Copy-RadioModels $serial
+        if ($installed -and $firmwareOk -and $modelsOk) {
             $done++
             Write-Host "Radio ready ($done so far). You can unplug it." -ForegroundColor Green
         } else {
